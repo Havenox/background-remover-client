@@ -16,20 +16,40 @@ import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
+ENV_FILE = REPO_ROOT / ".env"
+CACHE_DIR = REPO_ROOT / ".cache_previews"
+BATCH_MANIFEST = CACHE_DIR / "last_batch.json"
 DEFAULT_URL = "http://192.168.18.18:8765"
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
 
 
-def _load_env() -> None:
-    env_file = REPO_ROOT / ".env"
-    if not env_file.is_file():
-        return
-    for raw in env_file.read_text(encoding="utf-8").splitlines():
+def _read_env_dict() -> dict[str, str]:
+    data: dict[str, str] = {}
+    if not ENV_FILE.is_file():
+        return data
+    for raw in ENV_FILE.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+        data[k.strip()] = v.strip().strip('"').strip("'")
+    return data
+
+
+def _load_env() -> None:
+    for k, v in _read_env_dict().items():
+        if v:
+            os.environ.setdefault(k, v)
+
+
+def _write_env_dict(data: dict[str, str]) -> None:
+    lines = [
+        f"BGR_URL={data.get('BGR_URL') or DEFAULT_URL}",
+        f"BGR_API_KEY={data.get('BGR_API_KEY', '')}",
+        f"BGR_INPUT_DIR={data.get('BGR_INPUT_DIR', '')}",
+        f"BGR_OUTPUT_DIR={data.get('BGR_OUTPUT_DIR', '')}",
+    ]
+    ENV_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _base_url() -> str:
@@ -38,6 +58,16 @@ def _base_url() -> str:
 
 def _api_key() -> str:
     return (os.environ.get("BGR_API_KEY") or "").strip()
+
+
+def _configured_input_dir() -> Path | None:
+    raw = (os.environ.get("BGR_INPUT_DIR") or "").strip()
+    return Path(raw).expanduser().resolve() if raw else None
+
+
+def _configured_output_dir() -> Path | None:
+    raw = (os.environ.get("BGR_OUTPUT_DIR") or "").strip()
+    return Path(raw).expanduser().resolve() if raw else None
 
 
 def _curl_bin() -> str:
@@ -121,8 +151,17 @@ def _build_clip_cfg(args: argparse.Namespace) -> dict:
 
 
 def _collect_videos(inputs: list[str]) -> list[Path]:
+    targets = list(inputs)
+    if not targets:
+        in_dir = _configured_input_dir()
+        if in_dir is None:
+            raise RuntimeError(
+                "Pasta de entrada não configurada. Rode 'python bgremove.py config --input-dir <pasta> --output-dir <pasta>'."
+            )
+        targets = [str(in_dir)]
+
     files: list[Path] = []
-    for raw in inputs:
+    for raw in targets:
         p = Path(raw).expanduser().resolve()
         if p.is_dir():
             found = sorted(
@@ -135,7 +174,7 @@ def _collect_videos(inputs: list[str]) -> list[Path]:
         else:
             raise FileNotFoundError(f"Caminho não encontrado: {raw}")
     if not files:
-        raise RuntimeError("Nenhum vídeo encontrado nos caminhos informados.")
+        raise RuntimeError("Nenhum vídeo encontrado na pasta de entrada.")
     return files
 
 
@@ -149,10 +188,68 @@ def _ext_for_profile(profile: str) -> str:
     }[profile]
 
 
+def _update_manifest(entries: list[dict]) -> None:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    existing: dict[str, dict] = {}
+    if BATCH_MANIFEST.is_file():
+        try:
+            for item in json.loads(BATCH_MANIFEST.read_text(encoding="utf-8")):
+                existing[item["input_file"]] = item
+        except Exception:
+            existing = {}
+    for entry in entries:
+        existing[entry["input_file"]] = entry
+    BATCH_MANIFEST.write_text(
+        json.dumps(list(existing.values()), indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    data = _read_env_dict()
+    if args.url is not None:
+        data["BGR_URL"] = args.url.rstrip("/")
+    elif not data.get("BGR_URL"):
+        data["BGR_URL"] = DEFAULT_URL
+
+    if args.api_key is not None:
+        data["BGR_API_KEY"] = args.api_key
+
+    if args.input_dir is not None:
+        p_in = Path(args.input_dir).expanduser().resolve()
+        if args.create_dirs:
+            p_in.mkdir(parents=True, exist_ok=True)
+        elif not p_in.is_dir():
+            raise FileNotFoundError(f"Pasta de entrada não existe: {p_in}")
+        data["BGR_INPUT_DIR"] = str(p_in)
+
+    if args.output_dir is not None:
+        p_out = Path(args.output_dir).expanduser().resolve()
+        if args.create_dirs:
+            p_out.mkdir(parents=True, exist_ok=True)
+        elif not p_out.is_dir():
+            raise FileNotFoundError(f"Pasta de saída não existe: {p_out}")
+        data["BGR_OUTPUT_DIR"] = str(p_out)
+
+    if any(v is not None for v in (args.url, args.api_key, args.input_dir, args.output_dir)):
+        _write_env_dict(data)
+
+    print(json.dumps({
+        "env_file": str(ENV_FILE),
+        "BGR_URL": data.get("BGR_URL") or DEFAULT_URL,
+        "BGR_INPUT_DIR": data.get("BGR_INPUT_DIR", ""),
+        "BGR_OUTPUT_DIR": data.get("BGR_OUTPUT_DIR", ""),
+        "configured": bool(data.get("BGR_INPUT_DIR") and data.get("BGR_OUTPUT_DIR")),
+    }, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_check(_args: argparse.Namespace) -> int:
     curl = _curl_bin()
     url = _base_url()
     health = _http_json("GET", f"{url}/health")
+    in_dir = _configured_input_dir()
+    out_dir = _configured_output_dir()
     print(json.dumps({
         "ok": health.get("status") == "ok",
         "url": url,
@@ -162,6 +259,11 @@ def cmd_check(_args: argparse.Namespace) -> int:
         "vram_total_mb": health.get("vram_total_mb"),
         "sam3_ready": health.get("sam3_token_configured"),
         "queue_depth": health.get("queue_depth"),
+        "input_dir": str(in_dir) if in_dir else "",
+        "input_dir_exists": bool(in_dir and in_dir.is_dir()),
+        "output_dir": str(out_dir) if out_dir else "",
+        "output_dir_exists": bool(out_dir and out_dir.is_dir()),
+        "folders_configured": bool(in_dir and out_dir),
     }, ensure_ascii=False))
     return 0 if health.get("status") == "ok" else 1
 
@@ -177,7 +279,7 @@ def cmd_preview(args: argparse.Namespace) -> int:
     out_path = (
         Path(args.out).expanduser().resolve()
         if args.out
-        else (REPO_ROOT / ".cache_previews" / f"{video.stem}_mask_preview.png")
+        else (CACHE_DIR / f"{video.stem}_mask_preview.png")
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -215,17 +317,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     clip_cfg = _build_clip_cfg(args)
     ext = _ext_for_profile(args.profile)
 
-    out_dir = (
-        Path(args.out_dir).expanduser().resolve()
-        if args.out_dir
-        else (videos[0].parent / "removido")
-    )
+    if args.out_dir:
+        out_dir = Path(args.out_dir).expanduser().resolve()
+    else:
+        cfg_out = _configured_output_dir()
+        if cfg_out is None:
+            raise RuntimeError(
+                "Pasta de saída não configurada. Rode 'python bgremove.py config --input-dir <pasta> --output-dir <pasta>'."
+            )
+        out_dir = cfg_out
     out_dir.mkdir(parents=True, exist_ok=True)
 
     preview_dir = (
         Path(args.preview_dir).expanduser().resolve()
         if args.preview_dir
-        else (REPO_ROOT / ".cache_previews")
+        else CACHE_DIR
     )
     preview_dir.mkdir(parents=True, exist_ok=True)
 
@@ -259,7 +365,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             out_name = (
                 args.output_name
                 if (args.output_name and len(videos) == 1)
-                else f"{v.stem}{ext}"
+                else f"{v.stem}_sem_fundo{ext}"
             )
             if not out_name.lower().endswith(ext):
                 out_name = f"{Path(out_name).stem}{ext}"
@@ -297,6 +403,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             time.sleep(1.5)
 
     results = []
+    manifest_entries = []
     failed = False
     for item in jobs:
         jid = item["job_id"]
@@ -328,6 +435,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             except Exception:
                 pass
 
+        for in_file in item["input_files"]:
+            manifest_entries.append({
+                "input_file": in_file,
+                "output_file": str(out_path),
+            })
+
         results.append({
             "job_id": jid,
             "status": "completed",
@@ -337,6 +450,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             "preview_png": str(preview_path),
             "server_elapsed_sec": item["elapsed_sec"],
         })
+
+    if manifest_entries:
+        _update_manifest(manifest_entries)
 
     wall_sec = round(time.perf_counter() - t0, 2)
     total_in_mb = round(sum(j["input_bytes"] for j in jobs) / 1e6, 2)
@@ -350,6 +466,36 @@ def cmd_run(args: argparse.Namespace) -> int:
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 1 if failed else 0
+
+
+def cmd_purge_input(_args: argparse.Namespace) -> int:
+    if not BATCH_MANIFEST.is_file():
+        print(json.dumps({"purged": [], "skipped": [], "reason": "Sem lote pendente para purga."}))
+        return 0
+
+    entries = json.loads(BATCH_MANIFEST.read_text(encoding="utf-8"))
+    purged: list[str] = []
+    skipped: list[dict] = []
+    remaining: list[dict] = []
+
+    for entry in entries:
+        in_path = Path(entry["input_file"])
+        out_path = Path(entry["output_file"])
+        if not out_path.is_file() or out_path.stat().st_size <= 0:
+            skipped.append({"input_file": str(in_path), "reason": "Saída ausente ou vazia"})
+            remaining.append(entry)
+            continue
+        if in_path.is_file():
+            in_path.unlink()
+            purged.append(str(in_path))
+
+    if remaining:
+        BATCH_MANIFEST.write_text(json.dumps(remaining, indent=2, ensure_ascii=False), encoding="utf-8")
+    else:
+        BATCH_MANIFEST.unlink(missing_ok=True)
+
+    print(json.dumps({"purged": purged, "skipped": skipped}, indent=2, ensure_ascii=False))
+    return 0
 
 
 def _add_clip_flags(p: argparse.ArgumentParser) -> None:
@@ -368,7 +514,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Cliente remoto para background-remover")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_check = sub.add_parser("check", help="Testa conexão e status da GPU no servidor")
+    p_cfg = sub.add_parser("config", help="Exibe ou grava pastas e URL do servidor no .env")
+    p_cfg.add_argument("--show", action="store_true", help="Mostra a configuração atual")
+    p_cfg.add_argument("--input-dir", help="Caminho completo da pasta de entrada")
+    p_cfg.add_argument("--output-dir", help="Caminho completo da pasta de saída")
+    p_cfg.add_argument("--url", help="URL do servidor background-remover")
+    p_cfg.add_argument("--api-key", help="API key opcional")
+    p_cfg.add_argument("--create-dirs", action="store_true", help="Cria as pastas caso ainda não existam")
+    p_cfg.set_defaults(func=cmd_config)
+
+    p_check = sub.add_parser("check", help="Testa conexão, GPU e pastas configuradas")
     p_check.set_defaults(func=cmd_check)
 
     p_prev = sub.add_parser("preview", help="Gera prévia rápida da máscara (frame 0) sem renderizar o vídeo")
@@ -377,9 +532,9 @@ def main() -> int:
     _add_clip_flags(p_prev)
     p_prev.set_defaults(func=cmd_preview)
 
-    p_run = sub.add_parser("run", help="Remove o fundo de 1 ou mais vídeos (ou pasta inteira)")
-    p_run.add_argument("inputs", nargs="+", help="Arquivos de vídeo ou pasta")
-    p_run.add_argument("--out-dir", help="Pasta de saída (padrão: <pasta_origem>/removido)")
+    p_run = sub.add_parser("run", help="Remove o fundo dos vídeos (padrão: pasta de entrada configurada)")
+    p_run.add_argument("inputs", nargs="*", help="Arquivos ou pasta (opcional; se omitido usa BGR_INPUT_DIR)")
+    p_run.add_argument("--out-dir", help="Pasta de saída (opcional; se omitido usa BGR_OUTPUT_DIR)")
     p_run.add_argument("--preview-dir", help="Pasta para salvar os PNGs de prévia")
     p_run.add_argument("--profile", choices=["prores4444", "prores4444-4k", "webm-alpha", "mov-png", "png-seq"], default="prores4444")
     p_run.add_argument("--concat", action="store_true", help="Concatenar vários vídeos em um único arquivo")
@@ -387,6 +542,9 @@ def main() -> int:
     p_run.add_argument("--keep-server-job", action="store_true", help="Não apagar o job do servidor após baixar")
     _add_clip_flags(p_run)
     p_run.set_defaults(func=cmd_run)
+
+    p_purge = sub.add_parser("purge-input", help="Apaga apenas os originais já entregues na saída")
+    p_purge.set_defaults(func=cmd_purge_input)
 
     args = parser.parse_args()
     return args.func(args)
