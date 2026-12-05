@@ -8,7 +8,7 @@ Cliente leve para remover o fundo de vídeos usando o servidor **background-remo
 
 1. Clone este repositório no computador de destino e abra a pasta como projeto no seu editor/agente (Antigravity, Cursor, Claude Code, Codex):
    ```bash
-   git clone <URL_DO_REPOSITORIO>
+   git clone https://github.com/Havenox/background-remover-client.git
    ```
 2. No **primeiro chat** dentro deste projeto, copie e envie exatamente o prompt abaixo para o agente preparar tudo automaticamente:
 
