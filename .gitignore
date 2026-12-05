@@ -1,0 +1,15 @@
+# Removidos, originais e caches locais nunca devem ir para o Git
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+*.zip
+*.png
+removido/
+.cache_previews/
+.env
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
