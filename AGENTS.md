@@ -46,6 +46,7 @@ Este workspace é um cliente leve para o serviço de remoção de fundo na rede 
      python bgremove.py preview "<video>" --prompt "person, wooden table, cup" --exclude "bananas"
      ```
      Valide a prévia e rode `run` só nesse vídeo com os mesmos argumentos.
+   - **Caso C (recortes vazados finos — ex.: óculos transparentes, renda, alça ou vão entre dedos):** o servidor já aplica por padrão fechamento morfológico (`morph_close=9`, `fill_holes=3000`) para evitar buracos em roupas escuras/objetos. Se fechar um vão legítimo, sobrescreva só nesse vídeo com `--morph-close 0 --fill-holes 0` (`preview` e `run`).
    - Confira o novo `*_preview.png` gerado após a correção.
 
 4. **Política de Purga (CRÍTICO):**

@@ -138,7 +138,7 @@ def _build_clip_cfg(args: argparse.Namespace) -> dict:
         elif prompts or excludes:
             mode = "prompt"
 
-    return {
+    cfg = {
         "mode": mode,
         "prompts": prompts,
         "exclude_prompts": excludes,
@@ -148,6 +148,11 @@ def _build_clip_cfg(args: argparse.Namespace) -> dict:
         "choke_px": args.choke,
         "decontaminate": not args.no_decontaminate,
     }
+    if getattr(args, "morph_close", None) is not None:
+        cfg["morph_close_px"] = args.morph_close
+    if getattr(args, "fill_holes", None) is not None:
+        cfg["fill_holes_max_area"] = args.fill_holes
+    return cfg
 
 
 def _collect_videos(inputs: list[str]) -> list[Path]:
@@ -506,6 +511,8 @@ def _add_clip_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--anchor-frame", type=int, default=0)
     p.add_argument("--feather", type=float, default=0.0)
     p.add_argument("--choke", type=float, default=0.0)
+    p.add_argument("--morph-close", type=int, default=None, help="Fechamento morfológico em px (ex.: 0 desliga, omitido usa padrão 9 do servidor)")
+    p.add_argument("--fill-holes", type=int, default=None, help="Área máxima (px) de furos internos preenchidos (ex.: 0 desliga, omitido usa padrão 3000)")
     p.add_argument("--no-decontaminate", action="store_true")
 
 

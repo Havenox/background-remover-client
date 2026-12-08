@@ -21,6 +21,7 @@ Use sempre `python bgremove.py` na raiz deste repositório para economizar token
 
 4. **Auto-correção (somente nos vídeos com defeito):**
    - Teste antes no frame 0: `python bgremove.py preview "<video>" --points "x,y,+;x,y,-"` ou `--prompt "person, ..." --exclude "..."`.
+   - O servidor já aplica fechamento morfológico padrão (`morph_close=9`, `fill_holes=3000`) para evitar buracos em roupas escuras/objetos. Se o vídeo tiver recortes vazados finos legítimos (ex.: óculos transparentes, renda, alça ou vão entre dedos), sobrescreva com `--morph-close 0 --fill-holes 0`.
    - Leia o PNG gerado (`read_file`); quando estiver limpo, rode `python bgremove.py run "<video>" ...` com os mesmos flags para sobrescrever o `.mov` na saída e valide o novo `*_preview.png`.
 
 5. **Regras de Purga:**
